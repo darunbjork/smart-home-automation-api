@@ -12,7 +12,7 @@ This is the backend API for a smart home automation system. It is built using No
 - **Household Management:** An invitation-based system for adding and managing household members.
 - **Data Integrity:** Cascading deletions and atomic transactions to prevent orphaned data.
 - **Real-Time Communication (WebSockets):** Instantaneous updates of device statuses and other events to connected clients.
-- **IoT Integration (MQTT):** Seamless communication with physical smart home devices for sending commands and receiving status updates.
+- **IoT Integration (MQTT):** Authenticated per-device and internal-service logins with per-household topic ACLs and a configured bind host for sending commands and receiving status updates.
 
 ## 🚀 Getting Started
 

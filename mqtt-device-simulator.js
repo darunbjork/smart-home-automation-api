@@ -1,10 +1,19 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 /* eslint-disable no-undef */
+const crypto = require("crypto");
 const mqtt = require("mqtt");
-const client = mqtt.connect("mqtt://localhost:1883");
+require("dotenv-flow").config();
 
 const HOUSEHOLD_ID = "68a7a49d32c2597e0f1fbe16";
 const DEVICE_ID = "68a7a4d932c2597e0f1fbe21";
+const password = crypto
+  .createHmac("sha256", process.env.JWT_SECRET || "")
+  .update(DEVICE_ID)
+  .digest("base64url");
+const client = mqtt.connect("mqtt://localhost:1883", {
+  username: `device:${DEVICE_ID}`,
+  password,
+});
 
 client.on("connect", () => {
   console.log("Simulator connected to MQTT broker.");

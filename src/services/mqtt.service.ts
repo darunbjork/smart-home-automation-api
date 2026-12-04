@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // smart-home-automation-api/src/services/mqtt.service.ts
+import crypto from "crypto";
 import Aedes from "aedes";
 import { Client } from "aedes";
 import * as net from "net";
@@ -7,46 +8,173 @@ import * as mqtt from "mqtt";
 import { Types } from "mongoose";
 import logger from "../utils/logger";
 import Device from "../models/Device";
+import { env } from "../config/env";
 import { emitToHousehold } from "../realtime/socket";
 
 const MQTT_PORT = 1883;
+const STATUS_FILTER = "smarthome/household/+/device/+/status";
+const internalUsername =
+  env.MQTT_USERNAME || `smarthome-internal-${crypto.randomUUID()}`;
+const internalPassword =
+  env.MQTT_PASSWORD || crypto.randomBytes(32).toString("base64url");
+
+type MqttIdentity =
+  | { kind: "service" }
+  | { kind: "device"; householdId: string; deviceId: string };
+
+const identities = new Map<string, MqttIdentity>();
 let aedesBroker: any;
 let mqttClient: mqtt.MqttClient;
 
-// Senior Insight: Use a robust topic structure for multi-tenancy and clarity.
 const getCommandTopic = (householdId: string, deviceId: string) =>
   `smarthome/household/${householdId}/device/${deviceId}/command`;
 
 const getStatusTopic = (householdId: string, deviceId: string) =>
   `smarthome/household/${householdId}/device/${deviceId}/status`;
 
+export const deviceMqttCredentials = (deviceId: string) => ({
+  username: `device:${deviceId}`,
+  password: crypto
+    .createHmac("sha256", env.JWT_SECRET)
+    .update(deviceId)
+    .digest("base64url"),
+});
+
+const parseTopic = (topic: string) => {
+  const match =
+    /^smarthome\/household\/([^/]+)\/device\/([^/]+)\/(command|status)$/.exec(
+      topic,
+    );
+  if (!match) return null;
+  return {
+    householdId: match[1],
+    deviceId: match[2],
+    action: match[3] as "command" | "status",
+  };
+};
+
+const safeEqual = (left: string, right: string): boolean => {
+  const leftHash = crypto.createHash("sha256").update(left).digest();
+  const rightHash = crypto.createHash("sha256").update(right).digest();
+  return crypto.timingSafeEqual(leftHash, rightHash);
+};
+
 export const initializeMqttBroker = () => {
   aedesBroker = new Aedes();
+
+  aedesBroker.authenticate = async (
+    client: Client,
+    username: Readonly<string | undefined>,
+    password: Readonly<Buffer | undefined>,
+    done: (error: Error | null, success: boolean | null) => void,
+  ) => {
+    try {
+      if (
+        username === internalUsername &&
+        safeEqual(password?.toString() ?? "", internalPassword)
+      ) {
+        identities.set(client.id, { kind: "service" });
+        done(null, true);
+        return;
+      }
+
+      if (typeof username === "string" && username.startsWith("device:")) {
+        const deviceId = username.slice("device:".length);
+        if (Types.ObjectId.isValid(deviceId)) {
+          const device = await Device.findOne(
+            { _id: deviceId },
+            "household",
+          ).lean();
+          const expected = deviceMqttCredentials(deviceId).password;
+          if (device && safeEqual(password?.toString() ?? "", expected)) {
+            identities.set(client.id, {
+              kind: "device",
+              householdId: device.household.toString(),
+              deviceId,
+            });
+            done(null, true);
+            return;
+          }
+        }
+      }
+
+      identities.delete(client.id);
+      done(null, false);
+    } catch (error) {
+      done(error as Error, false);
+    }
+  };
+
+  aedesBroker.authorizePublish = (
+    client: Client | null,
+    packet: { topic?: string },
+    callback: (error?: Error | null) => void,
+  ) => {
+    const identity = client ? identities.get(client.id) : undefined;
+    const parsed = parseTopic(packet.topic ?? "");
+    if (!parsed || !identity) {
+      callback(new Error("MQTT publish denied."));
+      return;
+    }
+    if (
+      (identity.kind === "service" && parsed.action === "command") ||
+      (identity.kind === "device" &&
+        parsed.action === "status" &&
+        parsed.householdId === identity.householdId &&
+        parsed.deviceId === identity.deviceId)
+    ) {
+      callback(null);
+      return;
+    }
+    callback(new Error("MQTT publish denied."));
+  };
+
+  aedesBroker.authorizeSubscribe = (
+    client: Client,
+    subscription: { topic: string },
+    callback: (error: Error | null, subscription?: unknown) => void,
+  ) => {
+    const identity = identities.get(client.id);
+    const allowed =
+      (identity?.kind === "service" && subscription.topic === STATUS_FILTER) ||
+      (identity?.kind === "device" &&
+        subscription.topic ===
+          getCommandTopic(identity.householdId, identity.deviceId));
+    if (!allowed) {
+      callback(new Error("MQTT subscribe denied."));
+      return;
+    }
+    callback(null, subscription);
+  };
 
   aedesBroker.on("client", (client: Client) => {
     logger.info(`MQTT Client connected: ${client.id}`);
   });
 
   aedesBroker.on("clientDisconnect", (client: Client) => {
+    identities.delete(client.id);
     logger.info(`MQTT Client disconnected: ${client.id}`);
   });
 
   const server = net.createServer(aedesBroker.handle);
-  server.listen(MQTT_PORT, () => {
-    logger.info(`MQTT Broker is running on port ${MQTT_PORT}`);
-    // Once the broker is running, initialize our internal MQTT client
+  server.listen(MQTT_PORT, env.MQTT_BIND_HOST, () => {
+    logger.info(`MQTT Broker is running on ${env.MQTT_BIND_HOST}:${MQTT_PORT}`);
     initializeMqttClient();
   });
 };
 
 const initializeMqttClient = () => {
-  const clientUrl = `mqtt://localhost:${MQTT_PORT}`;
-  mqttClient = mqtt.connect(clientUrl);
+  const host =
+    env.MQTT_BIND_HOST === "0.0.0.0" ? "127.0.0.1" : env.MQTT_BIND_HOST;
+  const clientUrl = `mqtt://${host}:${MQTT_PORT}`;
+  mqttClient = mqtt.connect(clientUrl, {
+    username: internalUsername,
+    password: internalPassword,
+  });
 
   mqttClient.on("connect", () => {
     logger.info("Internal MQTT client connected to broker.");
-    // Subscribe to all status topics for all devices on startup
-    mqttClient.subscribe("smarthome/household/+/device/+/status", (err) => {
+    mqttClient.subscribe(STATUS_FILTER, (err) => {
       if (err) {
         logger.error({ err }, "MQTT subscription error");
       } else {
@@ -67,7 +195,6 @@ const initializeMqttClient = () => {
 
         const device = await Device.findById(deviceId);
         if (device) {
-          // Update the device in our database
           device.data = { ...device.data, ...data };
           if (data.status) {
             device.status = data.status as
@@ -78,7 +205,6 @@ const initializeMqttClient = () => {
           }
           await device.save();
 
-          // Use our real-time service to push the update to clients
           emitToHousehold(
             "device:update",
             new Types.ObjectId(householdId),
