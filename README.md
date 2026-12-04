@@ -12,7 +12,7 @@ This is the backend API for a smart home automation system. It is built using No
 - **Household Management:** An invitation-based system for adding and managing household members.
 - **Data Integrity:** Cascading deletions and atomic transactions to prevent orphaned data.
 - **Real-Time Communication (WebSockets):** Instantaneous updates of device statuses and other events to connected clients.
-- **IoT Integration (MQTT):** Seamless communication with physical smart home devices for sending commands and receiving status updates.
+- **IoT Integration (MQTT):** Authenticated per-device and internal-service logins with per-household topic ACLs and a configured bind host for sending commands and receiving status updates.
 
 ## 🚀 Getting Started
 
@@ -53,7 +53,7 @@ The project is configured to run using Docker Compose, which will spin up the No
     ```bash
     docker-compose up -d
     ```
-    This command will build the Docker images and start the services in detached mode. The API will be available at `http://localhost:3000`, and the MQTT broker will be accessible on port `1883`.
+    This command will build the Docker images and start the services in detached mode. The API will be available at http://localhost:3000 and MongoDB is published on localhost:27017. The MQTT broker listens on 127.0.0.1:1883 inside the API container only; docker-compose.yml neither publishes it to the host nor sets MQTT_BIND_HOST, so other containers cannot reach it.
 
 ## 🚀 Deployment
 
