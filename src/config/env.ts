@@ -85,6 +85,16 @@ export const env = {
   SENTRY_DSN: optionalEnv("SENTRY_DSN", ""),
 } as const;
 
+if (isProd && (!env.MQTT_USERNAME || !env.MQTT_PASSWORD)) {
+  throw new Error(
+    "MQTT_USERNAME and MQTT_PASSWORD must both be set in production.",
+  );
+}
+
+if (isProd && env.AI_ENABLED && !env.GEMINI_API_KEY) {
+  throw new Error("GEMINI_API_KEY is required when AI is enabled.");
+}
+
 if (isProd && env.CORS_ORIGINS.length === 0) {
   throw new Error("CORS_ORIGINS must list at least one origin in production.");
 }

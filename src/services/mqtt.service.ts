@@ -13,10 +13,12 @@ import { emitToHousehold } from "../realtime/socket";
 
 const MQTT_PORT = 1883;
 const STATUS_FILTER = "smarthome/household/+/device/+/status";
-const internalUsername =
-  env.MQTT_USERNAME || `smarthome-internal-${crypto.randomUUID()}`;
-const internalPassword =
-  env.MQTT_PASSWORD || crypto.randomBytes(32).toString("base64url");
+const internalUsername = env.IS_PROD
+  ? env.MQTT_USERNAME
+  : env.MQTT_USERNAME || `smarthome-internal-${crypto.randomUUID()}`;
+const internalPassword = env.IS_PROD
+  ? env.MQTT_PASSWORD
+  : env.MQTT_PASSWORD || crypto.randomBytes(32).toString("base64url");
 
 type MqttIdentity =
   | { kind: "service" }
@@ -60,6 +62,11 @@ const safeEqual = (left: string, right: string): boolean => {
 };
 
 export const initializeMqttBroker = () => {
+  if (env.MQTT_BIND_HOST === "0.0.0.0") {
+    logger.warn(
+      "MQTT_BIND_HOST is 0.0.0.0: the broker listens on all network interfaces.",
+    );
+  }
   aedesBroker = new Aedes();
 
   aedesBroker.authenticate = async (
