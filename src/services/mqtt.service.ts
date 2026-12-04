@@ -6,6 +6,7 @@ import { Client } from "aedes";
 import * as net from "net";
 import * as mqtt from "mqtt";
 import { Types } from "mongoose";
+import { z } from "zod";
 import logger from "../utils/logger";
 import Device from "../models/Device";
 import { env } from "../config/env";
@@ -59,6 +60,46 @@ const safeEqual = (left: string, right: string): boolean => {
   const leftHash = crypto.createHash("sha256").update(left).digest();
   const rightHash = crypto.createHash("sha256").update(right).digest();
   return crypto.timingSafeEqual(leftHash, rightHash);
+};
+
+const statusUpdateSchema = z
+  .object({
+    status: z.enum(["online", "offline", "unknown", "pending"]).optional(),
+  })
+  .passthrough();
+
+export const handleStatusUpdate = async (
+  householdId: string,
+  deviceId: string,
+  payload: unknown,
+) => {
+  if (
+    !Types.ObjectId.isValid(householdId) ||
+    !Types.ObjectId.isValid(deviceId)
+  ) {
+    return null;
+  }
+  const parsed = statusUpdateSchema.safeParse(payload);
+  if (!parsed.success) {
+    logger.warn("Rejected an invalid MQTT status payload.");
+    return null;
+  }
+  const { status, ...data } = parsed.data;
+  const device = await Device.findOne({
+    _id: deviceId,
+    household: householdId,
+  });
+  if (!device) {
+    logger.warn(
+      `Rejected a status update for a device outside household ${householdId}.`,
+    );
+    return null;
+  }
+  device.data = { ...device.data, ...data };
+  if (status) device.status = status;
+  await device.save();
+  emitToHousehold("device:update", device.household, device);
+  return device;
 };
 
 export const initializeMqttBroker = () => {
@@ -192,35 +233,11 @@ const initializeMqttClient = () => {
 
   mqttClient.on("message", async (topic, payload) => {
     try {
-      const parts = topic.split("/");
-      const householdId = parts[2];
-      const deviceId = parts[4];
+      const parsed = parseTopic(topic);
+      if (!parsed || parsed.action !== "status") return;
       const data = JSON.parse(payload.toString());
-
-      if (parts[5] === "status") {
-        logger.info({ data }, `Received status update on topic ${topic}:`);
-
-        const device = await Device.findById(deviceId);
-        if (device) {
-          device.data = { ...device.data, ...data };
-          if (data.status) {
-            device.status = data.status as
-              | "online"
-              | "offline"
-              | "unknown"
-              | "pending";
-          }
-          await device.save();
-
-          emitToHousehold(
-            "device:update",
-            new Types.ObjectId(householdId),
-            device,
-          );
-        } else {
-          logger.warn(`Received status for non-existent device: ${deviceId}`);
-        }
-      }
+      logger.info({ data }, `Received status update on topic ${topic}:`);
+      await handleStatusUpdate(parsed.householdId, parsed.deviceId, data);
     } catch (error) {
       logger.error({ err: error }, "Error handling MQTT message");
     }

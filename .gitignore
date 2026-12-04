@@ -1,5 +1,4 @@
 # smart-home-automation-api/.gitignore
-node_modules/
 dist/
 .env
 .env.*
