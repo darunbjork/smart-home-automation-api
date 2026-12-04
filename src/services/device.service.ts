@@ -1,24 +1,12 @@
 // smart-home-automation-api/src/services/device.service.ts
 import Device from "../models/Device";
-import Household from "../models/Household";
 import { IDevice } from "../models/Device";
 import { CustomError } from "../middleware/error.middleware";
 import logger from "../utils/logger";
 import { Types } from "mongoose";
 import { emitToHousehold } from "../realtime/socket";
+import { getMembership } from "./access.service";
 import { publishCommand } from "./mqtt.service";
-
-// Helper function to check if a user is a member of a household
-const isUserInHousehold = async (
-  userId: Types.ObjectId,
-  householdId: Types.ObjectId,
-): Promise<boolean> => {
-  const household = await Household.findOne({
-    _id: householdId,
-    members: userId,
-  });
-  return !!household;
-};
 
 // Create a new device
 export const createDevice = async (
@@ -31,17 +19,7 @@ export const createDevice = async (
   const householdObjectId = new Types.ObjectId(householdId);
   const ownerObjectId = new Types.ObjectId(ownerId);
 
-  // Senior Insight: Authorization check - ensure the owner is a member of the household
-  const isAuthorized = await isUserInHousehold(
-    ownerObjectId,
-    householdObjectId,
-  );
-  if (!isAuthorized) {
-    throw new CustomError(
-      "User is not a member of the specified household.",
-      403,
-    );
-  }
+  await getMembership(ownerId, householdId);
 
   const device = new Device({
     name,
@@ -68,16 +46,8 @@ export const getDevicesByHousehold = async (
   userId: string,
 ): Promise<IDevice[]> => {
   const householdObjectId = new Types.ObjectId(householdId);
-  const userObjectId = new Types.ObjectId(userId);
 
-  // Senior Insight: Multi-tenancy enforcement.
-  const isAuthorized = await isUserInHousehold(userObjectId, householdObjectId);
-  if (!isAuthorized) {
-    throw new CustomError(
-      "User does not have access to this household's devices.",
-      403,
-    );
-  }
+  await getMembership(userId, householdId);
 
   const devices = await Device.find({ household: householdObjectId });
   logger.info(
@@ -96,12 +66,7 @@ export const getDeviceById = async (
     throw new CustomError("Device not found.", 404);
   }
 
-  // Senior Insight: Multi-tenancy check.
-  const userObjectId = new Types.ObjectId(userId);
-  const isAuthorized = await isUserInHousehold(userObjectId, device.household);
-  if (!isAuthorized) {
-    throw new CustomError("User does not have access to this device.", 403);
-  }
+  await getMembership(userId, device.household.toString());
 
   logger.info(`Fetched device '${device.name}' for user ${userId}.`);
   return device;
@@ -118,14 +83,7 @@ export const updateDevice = async (
     throw new CustomError("Device not found.", 404);
   }
 
-  const userObjectId = new Types.ObjectId(userId);
-  const isAuthorized = await isUserInHousehold(userObjectId, device.household);
-  if (!isAuthorized) {
-    throw new CustomError(
-      "User does not have permission to update this device.",
-      403,
-    );
-  }
+  await getMembership(userId, device.household.toString());
 
   // Determine the changes to send as a command.
   // We only want to send the 'data' field.
@@ -187,15 +145,7 @@ export const deleteDevice = async (
     throw new CustomError("Device not found.", 404);
   }
 
-  // Senior Insight: Multi-tenancy check before deletion.
-  const userObjectId = new Types.ObjectId(userId);
-  const isAuthorized = await isUserInHousehold(userObjectId, device.household);
-  if (!isAuthorized) {
-    throw new CustomError(
-      "User does not have permission to delete this device.",
-      403,
-    );
-  }
+  await getMembership(userId, device.household.toString());
 
   const result = await Device.deleteOne({ _id: deviceId });
   if (result.deletedCount === 0) {

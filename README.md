@@ -7,7 +7,7 @@ This is the backend API for a smart home automation system. It is built using No
 ## ✨ Key Features
 
 - **Authentication & Authorization:** Secure user registration, login, and token-based access control.
-- **Multi-Tenancy:** Robust data isolation ensuring users only access resources (households, devices) they have permission for, including AI-assisted device actions.
+- **Multi-Tenancy:** Robust data isolation ensuring users only access resources (households, devices) they have permission for — including AI-assisted device actions — with a single shared membership check that returns 404 to outsiders.
 - **Device Management:** A flexible API for creating, updating, and controlling smart home devices.
 - **Household Management:** An invitation-based system for adding and managing household members.
 - **Data Integrity:** Cascading deletions and atomic transactions to prevent orphaned data.
