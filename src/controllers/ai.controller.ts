@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from "express";
 import { CustomError } from "../middleware/error.middleware";
+import Device from "../models/Device";
+import { getMembership } from "../services/access.service";
+import { ProcessAiInput } from "../schemas/ai.schema";
 
 interface GeminiResponse {
   candidates?: Array<{
@@ -38,7 +41,12 @@ export const processAICommand = async (
   next: NextFunction,
 ) => {
   try {
-    const { prompt, devices } = req.body;
+    const { prompt, householdId } = req.body as ProcessAiInput;
+    const userId = req.user?.userId;
+    if (!userId) {
+      throw new CustomError("User not authenticated.", 401);
+    }
+    await getMembership(userId, householdId);
 
     if (!GEMINI_API_KEY) {
       throw new CustomError(
@@ -47,12 +55,15 @@ export const processAICommand = async (
       );
     }
 
-    const deviceContext = (
-      devices as Array<{ _id: string; name: string; data?: { on?: boolean } }>
-    ).map((d) => ({
-      id: d._id,
+    const devices = await Device.find(
+      { household: householdId },
+      "_id name data",
+    ).lean();
+    const deviceContext = devices.map((d) => ({
+      id: d._id.toString(),
       name: d.name,
-      status: d.data?.on ? "on" : "off",
+      status:
+        (d.data as { on?: unknown } | undefined)?.on === true ? "on" : "off",
     }));
 
     const systemInstruction = `
@@ -119,11 +130,11 @@ Now respond with JSON array:
 
     const actions = parseActions(aiResponseText);
 
-    const knownDevices = devices as Array<{ _id: string }>;
+    const knownDeviceIds = new Set(devices.map((d) => d._id.toString()));
     const validActions = actions.filter((action) => {
       if (typeof action !== "object" || action === null) return false;
       const id = (action as { id?: unknown }).id;
-      return knownDevices.some((d) => d._id === id);
+      return typeof id === "string" && knownDeviceIds.has(id);
     });
     console.log(
       `AI generated ${actions.length} actions, ${validActions.length} are valid.`,
